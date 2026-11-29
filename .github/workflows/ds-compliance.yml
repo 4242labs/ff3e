@@ -238,5 +238,9 @@ jobs:
             echo "::error title=Not merging::this branch changes more than the pin: $files"
             exit 1
           fi
-          gh pr comment "$PR" --body "Merging: \`$BASE_PIN\` and \`$HEAD_PIN\` ship identical tokens and identical component code, so this moves a version number and nothing else."
-          gh pr merge "$PR" --squash --delete-branch
+          gh pr comment "$PR" --body "Queueing: \`$BASE_PIN\` and \`$HEAD_PIN\` ship identical tokens and identical component code, so this moves a version number and nothing else."
+          # An org-wide ruleset restricts who can update protected branches
+          # to Mergify alone, so a direct merge here would be refused.
+          # Labelling (rather than commenting @Mergifyio queue) matches the
+          # same convention used for Renovate in mergify-config.
+          gh pr edit "$PR" --add-label queue
