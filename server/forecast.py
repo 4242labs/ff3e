@@ -379,6 +379,22 @@ def _settled_cycles(cycles: list, settlements: list) -> dict:
     return paid
 
 
+def _cycle_bounds(cycles: list, i: int) -> tuple:
+    """`(opens, close)` for `cycles[i]` — shared by `_cycle_of` and the
+    REQ-D5 charge-matching check below, so the two never disagree about a
+    cycle's own window. The earliest row has no predecessor to open it, so
+    its opening is taken from the spacing to the next row (a month, when it
+    stands alone)."""
+    c = cycles[i]
+    if i:
+        opens = cycles[i - 1].close
+    elif len(cycles) > 1:
+        opens = c.close - (cycles[1].close - c.close)
+    else:
+        opens = c.close - dt.timedelta(days=31)
+    return opens, c.close
+
+
 def _cycle_of(d: dt.date, cycles: list):
     """The cycle a charge dated `d` was billed in — the first that closes on or after
     it, provided `d` also falls after that cycle opened. `None` when the table does
@@ -392,14 +408,52 @@ def _cycle_of(d: dt.date, cycles: list):
     for i, c in enumerate(cycles):
         if c.close < d:
             continue
-        if i:
-            opens = cycles[i - 1].close
-        elif len(cycles) > 1:
-            opens = c.close - (cycles[1].close - c.close)
-        else:
-            opens = c.close - dt.timedelta(days=31)
+        opens, _close = _cycle_bounds(cycles, i)
         return c if d > opens else None
     return None
+
+
+# REQ-D5 (42L-2150, ff3e PR-1): a cycle's fatura being PAID is necessary but
+# not sufficient to clear an open-ended card subscription's occurrence —
+# the cycle must ALSO hold an actual booked CHARGE that is plausibly this
+# subscription, not just any paid statement. Three independent signals,
+# any one sufficient: the SAME PAYEE (destination name), the SAME AMOUNT
+# within +-1% (a price change still counts; a wrong-vendor coincidence at
+# the exact price does not get a second chance, but see payee/tag), or a
+# `fatura:` tag (any suffix — the opaque anchor id a fatura-claim mints
+# carries no cycle-identifying content of its own; claiming via a
+# statement line at all already proved this charge is the real one).
+_FATURA_TAG_PREFIX = "fatura:"
+_AMOUNT_TOLERANCE = 0.01  # +-1%
+
+
+def _charge_booked_in_cycle(txns: list, cycles: list, cycle_close: dt.date,
+                            card_src: str, dst: str, amt: float) -> bool:
+    """True iff `txns` holds a withdrawal from `card_src`, dated inside the
+    cycle that closes on `cycle_close`, matching this recurrence by payee,
+    amount (+-1%), or a `fatura:` tag."""
+    try:
+        i = next(idx for idx, c in enumerate(cycles) if c.close == cycle_close)
+    except StopIteration:
+        return False
+    opens, close = _cycle_bounds(cycles, i)
+    norm_dst = _norm(dst)
+    for t in txns:
+        if t.get("type") != "withdrawal":
+            continue
+        if _norm(t.get("source")) != card_src:
+            continue
+        d = t.get("date")
+        if d is None or not (opens < d <= close):
+            continue
+        if norm_dst and _norm(t.get("destination")) == norm_dst:
+            return True
+        t_amt = t.get("amount")
+        if amt > 0 and t_amt is not None and abs(t_amt - amt) <= amt * _AMOUNT_TOLERANCE:
+            return True
+        if any(str(tag).startswith(_FATURA_TAG_PREFIX) for tag in (t.get("tags") or [])):
+            return True
+    return False
 
 
 # ---------- occurrence extraction ----------
@@ -827,8 +881,14 @@ def build_projection(granularity: str = "month",
 
             if is_card:
                 # Mechanism B — an occurrence belongs to the cycle it was charged in,
-                # and is settled iff that cycle's fatura was paid. The tag path is
-                # never consulted here: an installment cannot clear via a tag.
+                # and is settled iff that cycle's fatura was paid AND the cycle
+                # actually holds a booked charge plausibly this subscription (REQ-D5,
+                # 42L-2150: same payee, same amount +-1%, or a `fatura:` tag — see
+                # _charge_booked_in_cycle). The BILL being paid is necessary but not
+                # sufficient: a cancelled/failed charge that never appeared on the
+                # statement must not read as settled just because the card's OTHER
+                # charges that cycle were paid. The `settles:` tag path is never
+                # consulted here: an installment cannot clear via that tag.
                 mechanism = "fatura"
                 cycles = cards.get(_norm(src)) or []
                 settled = _settled_cycles(cycles, hist_settle.get(_norm(src), []))
@@ -841,8 +901,12 @@ def build_projection(granularity: str = "month",
                     if c is None:
                         occ_flags[d].append("cycle_unknown")
                     elif c.close in settled:
-                        filled[d] = settled[c.close]
-                        cleared[(_norm(src), c.close)] += amt
+                        if _charge_booked_in_cycle(txns, cycles, c.close,
+                                                   _norm(src), dst, amt):
+                            filled[d] = settled[c.close]
+                            cleared[(_norm(src), c.close)] += amt
+                        else:
+                            occ_flags[d].append("charge_missing")
             else:
                 # Mechanism A — deterministic tag lookup. An occurrence for month M is
                 # PAID iff a transaction is tagged `settles:<slug>:M`; otherwise it is
