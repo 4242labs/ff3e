@@ -82,6 +82,20 @@ def _charge(date, n, m, amount=300.0, card="Itaucard", desc=None, tags=(),
             "description": body, "tags": list(tags)}
 
 
+def _sub_charge(date, amount=300.0, card="Itaucard", tid=None):
+    """REQ-D5 (42L-2150): the real booked charge an open-ended card subscription's
+    occurrence needs IN ADDITION to its cycle's fatura being paid — amount +-1%
+    is enough to match here (every `_sub` fixture's own payee is "", so the
+    payee signal never fires; this is the amount signal alone). Deliberately
+    NOT `_charge()`: that helper's "installment N/M" description is the
+    FINITE-installment derivation's own signal, and reusing it here would make
+    these open-ended fixtures also look like a derived installment."""
+    return {"id": tid or f"sc-{date}", "type": "withdrawal",
+            "date": dt.date.fromisoformat(date), "amount": amount, "currency": "BRL",
+            "source": card, "destination": "", "category": None,
+            "description": "subscription charge", "tags": []}
+
+
 def _outstanding(res):
     return {it["date"]: it for per in res["periods"] for it in per["items"]}
 
@@ -474,7 +488,8 @@ def test_card_verdict_holds_under_bound_honoring_fetch(monkeypatch):
     today = dt.date(2026, 7, 25)
     recs = [_sub("Netflix", 15, 300, "Itaucard", "2026-06-15")]
     cycles = _cycles(("2026-07-02", "2026-07-09"), ("2026-08-02", "2026-08-09"))
-    txns = [_settlement("late", "2026-07-20", "Itaucard")]
+    txns = [_settlement("late", "2026-07-20", "Itaucard"),
+           _sub_charge("2026-06-15")]
     _wire_ranged(monkeypatch, recs, txns, cards={"Itaucard": cycles})
     res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
                              end=dt.date(2026, 6, 30), today=today)
@@ -486,7 +501,8 @@ def test_fatura_clears_the_cycle_a_charge_fell_in(monkeypatch):
     20th. Feb–Apr paid → dropped; May open. (Open-ended sub; window bounds the tail.)"""
     today = dt.date(2026, 7, 12)
     recs = [_sub("Spotify", 9, 300, "Itaucard", "2026-02-09")]
-    txns = [_settlement(f"s{m}", f"2026-{m:02d}-20", "Itaucard") for m in (2, 3, 4)]
+    txns = ([_settlement(f"s{m}", f"2026-{m:02d}-20", "Itaucard") for m in (2, 3, 4)]
+           + [_sub_charge(f"2026-{m:02d}-09") for m in (2, 3, 4)])
     cycles = _monthly_cycles(2026, range(1, 13), 12, 20)
     _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
     res = f.build_projection(granularity="month", start=dt.date(2026, 2, 1),
@@ -505,7 +521,7 @@ def test_late_payment_clears_the_cycle_it_belongs_to(monkeypatch):
     recs = [_sub("Spotify", 15, 300, "Itaucard", "2026-06-15")]
     cycles = _cycles(("2026-06-02", "2026-06-09"), ("2026-07-02", "2026-07-09"),
                      ("2026-08-02", "2026-08-09"), ("2026-09-02", "2026-09-09"))
-    txns = [_settlement("jul", "2026-07-20", "Itaucard")]
+    txns = [_settlement("jul", "2026-07-20", "Itaucard"), _sub_charge("2026-06-15")]
     _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
     res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
                              end=dt.date(2026, 8, 31), today=today)
@@ -522,7 +538,8 @@ def test_minimum_alongside_full_payment_clears_one_cycle(monkeypatch):
     cycles = _cycles(("2026-06-02", "2026-06-09"), ("2026-07-02", "2026-07-09"),
                      ("2026-08-02", "2026-08-09"))
     txns = [_settlement("min", "2026-07-17", "Itaucard", desc="Pagamento mínimo"),
-            _settlement("full", "2026-07-20", "Itaucard")]
+            _settlement("full", "2026-07-20", "Itaucard"),
+            _sub_charge("2026-06-15")]
     _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
     res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
                              end=dt.date(2026, 8, 31), today=today)
@@ -538,7 +555,7 @@ def test_skipped_cycle_is_not_cleared_by_a_later_payment(monkeypatch):
     recs = [_sub("Spotify", 15, 300, "Itaucard", "2026-05-15")]
     cycles = _cycles(("2026-06-02", "2026-06-09"), ("2026-07-02", "2026-07-09"),
                      ("2026-08-02", "2026-08-09"))
-    txns = [_settlement("jul", "2026-07-09", "Itaucard")]
+    txns = [_settlement("jul", "2026-07-09", "Itaucard"), _sub_charge("2026-06-15")]
     _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
     res = f.build_projection(granularity="month", start=dt.date(2026, 5, 1),
                              end=dt.date(2026, 8, 31), today=today)
@@ -593,7 +610,7 @@ def test_cycle_summary_reconciles_against_the_fatura_total(monkeypatch):
     today = dt.date(2026, 7, 21)
     recs = [_sub("Spotify", 15, 300, "Itaucard", "2026-06-15")]
     cycles = [f.Cycle(dt.date(2026, 7, 2), dt.date(2026, 7, 9), 1000.0)]
-    txns = [_settlement("jul", "2026-07-20", "Itaucard")]
+    txns = [_settlement("jul", "2026-07-20", "Itaucard"), _sub_charge("2026-06-15")]
     _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
     res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
                              end=dt.date(2026, 6, 30), today=today)
@@ -636,7 +653,7 @@ def test_first_cycle_does_not_swallow_older_charges(monkeypatch):
     today = dt.date(2026, 7, 21)
     recs = [_sub("Spotify", 9, 300, "Itaucard", "2026-04-09")]
     cycles = _cycles(("2026-06-02", "2026-06-09"), ("2026-07-02", "2026-07-09"))
-    txns = [_settlement("jun", "2026-06-09", "Itaucard")]
+    txns = [_settlement("jun", "2026-06-09", "Itaucard"), _sub_charge("2026-05-09")]
     _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
     res = f.build_projection(granularity="month", start=dt.date(2026, 4, 1),
                              end=dt.date(2026, 7, 31), today=today)
@@ -980,3 +997,98 @@ def test_derived_installment_past_due_date_is_needs_review(monkeypatch):
     # nothing else about the projection changes
     assert out["2026-09-02"]["installment_no"] == 12
     assert out["2026-08-02"]["mechanism"] == "fatura"
+
+
+# ---------------------------------------------------------------------------
+# REQ-D5 (42L-2150): a paid cycle with no plausible booked charge stays
+# needs_review, flagged charge_missing.
+# ---------------------------------------------------------------------------
+
+
+def test_paid_cycle_with_no_matching_charge_stays_needs_review_charge_missing(monkeypatch):
+    """The fatura got paid, but no charge to this payee/amount ever appeared
+    in it — a cancelled/failed subscription charge, say. Must NOT clear."""
+    today = dt.date(2026, 7, 25)
+    recs = [_sub("Spotify", 15, 300, "Itaucard", "2026-06-15")]
+    cycles = _cycles(("2026-07-02", "2026-07-09"), ("2026-08-02", "2026-08-09"))
+    # The bill was paid, but no charge anywhere near 300.0 ever landed.
+    txns = [_settlement("jul", "2026-07-20", "Itaucard")]
+    _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
+    res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
+                             end=dt.date(2026, 6, 30), today=today)
+    out = _outstanding(res)
+    assert out["2026-06-15"]["status"] == "needs_review"
+    assert out["2026-06-15"]["flags"] == ["charge_missing"]
+
+
+def test_paid_cycle_with_matching_amount_within_one_percent_clears(monkeypatch):
+    """A price change still counts — +-1% of the recurrence's own amount."""
+    today = dt.date(2026, 7, 25)
+    recs = [_sub("Spotify", 15, 300, "Itaucard", "2026-06-15")]
+    cycles = _cycles(("2026-07-02", "2026-07-09"), ("2026-08-02", "2026-08-09"))
+    txns = [_settlement("jul", "2026-07-20", "Itaucard"),
+           _sub_charge("2026-06-15", amount=302.50)]  # +0.83%, inside the band
+    _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
+    res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
+                             end=dt.date(2026, 6, 30), today=today)
+    assert "2026-06-15" not in _outstanding(res)
+
+
+def test_paid_cycle_with_amount_outside_one_percent_band_stays_needs_review(monkeypatch):
+    today = dt.date(2026, 7, 25)
+    recs = [_sub("Spotify", 15, 300, "Itaucard", "2026-06-15")]
+    cycles = _cycles(("2026-07-02", "2026-07-09"), ("2026-08-02", "2026-08-09"))
+    txns = [_settlement("jul", "2026-07-20", "Itaucard"),
+           _sub_charge("2026-06-15", amount=310.00)]  # +3.3%, outside the band
+    _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
+    res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
+                             end=dt.date(2026, 6, 30), today=today)
+    out = _outstanding(res)
+    assert out["2026-06-15"]["flags"] == ["charge_missing"]
+
+
+def test_paid_cycle_with_matching_payee_clears_regardless_of_amount(monkeypatch):
+    """The SAME PAYEE signal is independent of amount — a price change AND a
+    vendor-name match both clear on their own."""
+    today = dt.date(2026, 7, 25)
+    recs = [_rec("Spotify", "withdrawal", 15, 300, "Itaucard", "Spotify AB",
+                 "2026-06-15")]
+    cycles = _cycles(("2026-07-02", "2026-07-09"), ("2026-08-02", "2026-08-09"))
+    charge = _sub_charge("2026-06-15", amount=999.00)  # amount way off
+    charge["destination"] = "Spotify AB"                # but the SAME payee
+    txns = [_settlement("jul", "2026-07-20", "Itaucard"), charge]
+    _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
+    res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
+                             end=dt.date(2026, 6, 30), today=today)
+    assert "2026-06-15" not in _outstanding(res)
+
+
+def test_paid_cycle_with_a_fatura_tag_clears_regardless_of_amount(monkeypatch):
+    """A `fatura:` tag (any suffix) already proved this specific charge is the
+    real one, via a statement-line claim — amount/payee need not also match."""
+    today = dt.date(2026, 7, 25)
+    recs = [_sub("Spotify", 15, 300, "Itaucard", "2026-06-15")]
+    cycles = _cycles(("2026-07-02", "2026-07-09"), ("2026-08-02", "2026-08-09"))
+    charge = _sub_charge("2026-06-15", amount=999.00)
+    charge["tags"] = ["fatura:4821"]
+    txns = [_settlement("jul", "2026-07-20", "Itaucard"), charge]
+    _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
+    res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
+                             end=dt.date(2026, 6, 30), today=today)
+    assert "2026-06-15" not in _outstanding(res)
+
+
+def test_a_charge_outside_the_cycle_window_does_not_count(monkeypatch):
+    """A charge dated in a DIFFERENT cycle's window must not clear this one —
+    the charge-match check is bounded by the SAME cycle the occurrence itself
+    was assigned to, never a looser "anywhere in the transaction history"."""
+    today = dt.date(2026, 7, 25)
+    recs = [_sub("Spotify", 15, 300, "Itaucard", "2026-06-15")]
+    cycles = _cycles(("2026-07-02", "2026-07-09"), ("2026-08-02", "2026-08-09"))
+    # A matching-amount charge, but dated in AUGUST's window, not July's.
+    txns = [_settlement("jul", "2026-07-20", "Itaucard"), _sub_charge("2026-08-05")]
+    _wire(monkeypatch, recs, txns, cards={"Itaucard": cycles})
+    res = f.build_projection(granularity="month", start=dt.date(2026, 6, 1),
+                             end=dt.date(2026, 6, 30), today=today)
+    out = _outstanding(res)
+    assert out["2026-06-15"]["flags"] == ["charge_missing"]
