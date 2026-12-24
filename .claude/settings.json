@@ -44,7 +44,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/linear-card-lint.sh"
+            "command": "\"$HOME\"/42labs/tortuga/.claude/hooks/linear-card-lint.sh"
           }
         ]
       },
