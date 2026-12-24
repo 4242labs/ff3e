@@ -8,7 +8,7 @@ canon text alone is explicitly inert.
 | Script | Event · matcher | Enforces |
 |:--|:--|:--|
 | `dangerous-command-gate.sh` | `PreToolUse` · `Bash` (**first** in the chain) | Permission floor (`principles-base.md` §19): destructive git/gh operations and `.env` reads, matched on the normalised operation rather than a literal prefix |
-| `linear-card-lint.sh` | `PreToolUse` · `mcp__linear__save_issue` | Card contract (`skill-linear-cards.md`): agent state vocabulary, fleet assignee, owner line + signature + universal label on create |
+| `linear-card-lint.sh` (central, not copied) | `PreToolUse` · `mcp__linear__save_issue` | Card contract (`skill-linear-cards.md`). The only copy is `~/42labs/tortuga/.claude/hooks/linear-card-lint.sh`; `settings.json` calls it there |
 | `telegram-send-check.sh` | `PreToolUse` · `Bash` | Channel registry (`telegram-channels.md`): a send's chat ID must equal the registered channel for this project, or it is refused |
 | `gate-ledger-gate.sh` | `PreToolUse` · `Bash` | Gate ledger (`skill-gate-ledger.md`): PR/merge/deploy commands blocked while the active block is missing prior-stage records |
 | `persona-anchor-inject.sh` | `SessionStart` · `compact` | Persona persistence (`principles-base.md` §17): re-injects `*-anchor.md` files after every compaction |
